@@ -112,3 +112,42 @@ describe("latency histogram", () => {
     expect(snap.maxMs).toBe(200);
   });
 });
+
+describe("bounded in-memory state", () => {
+  it("MemoryCache drops expired entries and caps size", async () => {
+    const { MemoryCache } = await import("../src/cache/memoryCache.js");
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+      const cache = new MemoryCache<number>(1_000, 3);
+      cache.set("a", 1);
+      cache.set("b", 2);
+      now += 2_000; // a, b expired and never read again
+      cache.set("c", 3);
+      expect(cache.size()).toBe(1);
+      cache.set("d", 4);
+      cache.set("e", 5);
+      cache.set("f", 6); // full of live entries: evict oldest (c)
+      expect(cache.size()).toBe(3);
+      expect(cache.get("c")).toBeUndefined();
+      expect(cache.get("f")).toBe(6);
+      cache.set("d", 40); // overwrite does not evict
+      expect(cache.get("e")).toBe(5);
+      expect(cache.get("d")).toBe(40);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("FixedWindowRateLimiter sweeps expired windows but keeps active ones", async () => {
+    const { FixedWindowRateLimiter } = await import("../src/plugins/rateLimit.js");
+    const limiter = new FixedWindowRateLimiter(1, 1_000);
+    expect(limiter.allow("hot", 0)).toBe(true);
+    for (let i = 0; i < 5_000; i++) limiter.allow(`ip-${i}`, 10_000 + i * 10);
+    expect(limiter.size()).toBeLessThan(2_100);
+    // "hot" window expired long ago: a fresh window starts
+    expect(limiter.allow("hot", 60_000)).toBe(true);
+    expect(limiter.allow("hot", 60_001)).toBe(false);
+  });
+});
